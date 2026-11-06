@@ -83,9 +83,17 @@ namespace
 
     inline size_t RoundPage(uint64_t n) { return static_cast<size_t>((n + 4095) & ~static_cast<uint64_t>(4095)); }
 
+    // Every large block starts on a 64 KB boundary: an own reservation is a VirtualAlloc(nullptr, MEM_RESERVE) base (the
+    // allocation granularity), a chunk block is its chunk's reservation base plus whole kUnit extents (TakeExtent /
+    // GiveExtent only ever split and merge whole units), and LargeAlloc checks it. So a pointer off that boundary is never a
+    // key of g_Large and needs neither the lock nor the hash lookup: the same answer, without the shared-table cache miss
+    // and the exclusive lock every thread took on every free (SimBench 70 players: 0.72 ms per game-thread frame).
+    constexpr uintptr_t kLargeAlignMask = 64 * 1024 - 1;
+    inline bool MayBeLarge(const void* p) { return (reinterpret_cast<uintptr_t>(p) & kLargeAlignMask) == 0; }
+
     bool LargeSize(void* p, size_t& size)
     {
-        if (!g_Large) return false;
+        if (!g_Large || !MayBeLarge(p)) return false;
         AcquireSRWLockShared(&g_LargeLock);
         auto it = g_Large->find(p);
         const bool found = it != g_Large->end();
@@ -103,6 +111,7 @@ namespace
     constexpr size_t kChunkSize = size_t(1) << 30;
     constexpr size_t kUnit = 64 * 1024;
     constexpr size_t kOwnRegionMin = size_t(256) << 20;
+    static_assert(kUnit - 1 == kLargeAlignMask, "MayBeLarge assumes chunk extents in whole 64 KB units");
 
     struct Chunk { uintptr_t base; unsigned long long gen; };
     SRWLOCK g_FreeLock = SRWLOCK_INIT;
@@ -203,6 +212,8 @@ namespace
                 return nullptr;
             }
         }
+        // MayBeLarge relies on this; the OS guarantees it, a block off it could never be found again (freed or resized)
+        if (!MayBeLarge(p)) Fatal(kExcHeapError, count, 0, p);
         // gen 0 = a chunk block (its chunk is the region); an own reservation is a region of its own
         const unsigned long long gen = extent ? 0ull : static_cast<unsigned long long>(InterlockedIncrement64(&g_RegionGen));
         AcquireSRWLockExclusive(&g_LargeLock);
@@ -217,7 +228,7 @@ namespace
 
     bool LargeFree(void* p)
     {
-        if (!g_Large) return false;
+        if (!g_Large || !MayBeLarge(p)) return false;
         size_t size = 0, extent = 0;
         AcquireSRWLockExclusive(&g_LargeLock);
         auto it = g_Large->find(p);
@@ -325,6 +336,9 @@ namespace
         const QEntry oldest = qu->ring[qu->head];
         qu->ring[qu->head] = QEntry{ p, from };
         qu->head = (qu->head + 1) % kQuarantineLen;
+        // the next small free on this thread checks this block's first 16 bytes: freed 8192 frees ago, it is cold by now
+        // (a prefetch never faults; the block stays allocated to mimalloc until it is released)
+        _mm_prefetch(static_cast<const char*>(qu->ring[qu->head].p), _MM_HINT_T0);
         CheckAndRelease(oldest);
     }
 

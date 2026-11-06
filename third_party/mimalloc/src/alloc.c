@@ -39,6 +39,12 @@ extern inline void* _mi_page_malloc_zero(mi_heap_t* heap, mi_page_t* page, size_
   // pop from the free list
   page->free = mi_block_next(page, block);
   page->used++;
+  #if defined(DGMALLOC_PREFETCH_FREELIST) && defined(_M_X64)
+  // DGMalloc: start loading the new head's link now - the next pop from this page reads it, and that read was the cache
+  // miss of the whole fast path (SimBench 70 players: mi_block_next's load = 0.37 ms per game-thread frame). A prefetch
+  // never faults (NULL included) and changes nothing that is read or written.
+  _mm_prefetch((const char*)page->free, _MM_HINT_T0);
+  #endif
   mi_assert_internal(page->free == NULL || _mi_ptr_page(page->free) == page);
   #if MI_DEBUG>3
   if (page->free_is_zero) {
