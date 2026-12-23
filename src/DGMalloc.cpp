@@ -270,6 +270,11 @@ namespace
     struct QEntry { void* p; void* from; };
     struct Quarantine { QEntry ring[kQuarantineLen]; uint32_t head; uint32_t count; };
     thread_local Quarantine* t_Quarantine = nullptr;
+    // The quarantine of this thread was emptied because it ends. mimalloc has closed the thread's heap by then (its FLS callback runs before DLL_THREAD_DETACH): a new quarantine for a later free would open
+    // another heap that nobody closes. The frees themselves no longer do that either (DGMALLOC_NO_RECLAIM_AFTER_EXIT, third_party/mimalloc/src/free.c, upstream issue #944). Before 2026-12-23 every ended thread
+    // that had used the allocator left about 0.8 MB of commit and 0.26 MB of RAM behind (test/ThreadExitTest.cpp).
+    thread_local bool t_Ended = false;
+    volatile LONG g_EndedThreads = 0;   // threads that ended with a quarantine
 
     volatile LONG64 g_Quarantined = 0;
     volatile LONG   g_FindingCount = 0;
@@ -313,7 +318,7 @@ namespace
 
     Quarantine* ThreadQuarantine()
     {
-        if (!t_Quarantine) t_Quarantine = static_cast<Quarantine*>(mi_zalloc(sizeof(Quarantine)));
+        if (!t_Quarantine && !t_Ended) t_Quarantine = static_cast<Quarantine*>(mi_zalloc(sizeof(Quarantine)));
         return t_Quarantine;
     }
 
@@ -345,7 +350,9 @@ namespace
     void FlushThreadQuarantine()
     {
         Quarantine* qu = t_Quarantine;
+        t_Ended = true;
         if (!qu) return;
+        InterlockedIncrement(&g_EndedThreads);
         t_Quarantine = nullptr;
         for (uint32_t i = 0; i < qu->count; ++i) CheckAndRelease(qu->ring[(qu->head + i) % kQuarantineLen]);
         mi_free(qu);
