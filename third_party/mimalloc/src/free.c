@@ -244,6 +244,11 @@ static void mi_decl_noinline mi_free_block_mt(mi_page_t* page, mi_segment_t* seg
       #if MI_HUGE_PAGE_ABANDON
       segment->page_kind != MI_PAGE_HUGE &&
       #endif
+      #if defined(DGMALLOC_NO_RECLAIM_AFTER_EXIT)
+      // DG: only while this thread still has its heap (upstream issue #944). A free after _mi_thread_done (thread_local destructors, our quarantine) otherwise
+      // makes a fresh heap for the ending thread that nobody closes: heap and segment stay for good, 0.8 MB of commit a thread.
+      mi_prim_get_default_heap() != (mi_heap_t*)&_mi_heap_empty &&
+      #endif
       mi_atomic_load_relaxed(&segment->thread_id) == 0)
   {
     // the segment is abandoned, try to reclaim it into our heap
