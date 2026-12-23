@@ -660,6 +660,17 @@ static inline bool mi_is_in_same_page(const void* p, const void* q) {
   return (start <= (uint8_t*)q && (uint8_t*)q < start + psize);
 }
 
+#ifdef DGMALLOC_VALIDATE_BY_PAGE
+// The same answer as mi_is_in_same_page(block, q) for a block of `page` (every block of a free list is one: its link was checked when the block
+// before it was read). `page` and its start are known here; the function above looks both up again from the block, with a division by the block size.
+static inline bool mi_is_in_page_of(const mi_page_t* page, const void* q) {
+  const mi_segment_t* const segment = (const mi_segment_t*)((uintptr_t)page & ~MI_SEGMENT_MASK);  // the page's own data lies in the segment's head
+  const size_t idx = (size_t)((const mi_slice_t*)page - segment->slices);
+  const uint8_t* const end = (const uint8_t*)segment + ((idx + page->slice_count) << MI_SEGMENT_SLICE_SHIFT);
+  return ((const uint8_t*)q >= page->page_start && (const uint8_t*)q < end && _mi_ptr_segment(q) == segment);
+}
+#endif
+
 static inline uintptr_t mi_rotl(uintptr_t x, uintptr_t shift) {
   shift %= MI_INTPTR_BITS;
   return (shift==0 ? x : ((x << shift) | (x >> (MI_INTPTR_BITS - shift))));
@@ -708,6 +719,9 @@ static inline void mi_block_set_nextx(const void* null, mi_block_t* block, const
 extern "C"
 #endif
 void dgmalloc_freelist_cut(const void* block, const void* next, size_t block_size);
+#ifdef DGMALLOC_VALIDATE_COMPARE
+void dgmalloc_compare(bool a, bool b);
+#endif
 #endif
 
 static inline mi_block_t* mi_block_next(const mi_page_t* page, const mi_block_t* block) {
@@ -724,7 +738,14 @@ static inline mi_block_t* mi_block_next(const mi_page_t* page, const mi_block_t*
   MI_UNUSED(page);
   #ifdef DGMALLOC_VALIDATE_FREELIST
   mi_block_t* next = mi_block_nextx(page,block,NULL);
+  #ifdef DGMALLOC_VALIDATE_COMPARE  // test build: both answers, on every link that is read
+  if (next!=NULL) dgmalloc_compare(mi_is_in_same_page(block, next), mi_is_in_page_of(page, next));
+  #endif
+  #ifdef DGMALLOC_VALIDATE_BY_PAGE
+  if mi_unlikely(next!=NULL && !mi_is_in_page_of(page, next)) {
+  #else
   if mi_unlikely(next!=NULL && !mi_is_in_same_page(block, next)) {
+  #endif
     dgmalloc_freelist_cut(block, next, mi_page_block_size(page));
     next = NULL;
   }

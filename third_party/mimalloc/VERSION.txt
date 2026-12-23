@@ -8,3 +8,8 @@ the engine is still freeing through it during process exit.
 Local patch 2: include/mimalloc/internal.h, mi_block_next - with DGMALLOC_VALIDATE_FREELIST the
 non-encoded build checks that a free list's next link stays in the same page (the check the
 encoded build already makes) and cuts the list there, reporting through dgmalloc_freelist_cut.
+
+Local patch 3: include/mimalloc/internal.h - with DGMALLOC_VALIDATE_BY_PAGE (client only, set in
+CosmicClient/third_party/mimalloc_client.c) that check asks the page itself (start, slices) instead of looking the
+page up again from the block, which divides by the block size. Same answer: 27 million links and 15.6 million wrong
+pointers compared, 0 different (CosmicClient/runs/later/mimpage_1223/test). Without the define nothing changes.
